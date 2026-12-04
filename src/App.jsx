@@ -2,9 +2,49 @@ import { useEffect, useState } from "react";
 import { supabase } from "./lib/supabase";
 import "./App.css";
 
-const emptyForm = { title: "", description: "", dueDate: "", priority: "medium" };
-const priorityRank = { high: 1, medium: 2, low: 3 };
+/* ============================================================
+   CONSTANTS
+============================================================ */
 
+const EMPTY_FORM = { title: "", description: "", dueDate: "", priority: "medium" };
+const EMPTY_AUTH = { fullName: "", email: "", password: "" };
+const DEFAULT_FILTERS = { search: "", status: "all", priority: "all", sort: "earliest" };
+
+// Used when sorting by priority (lower number = higher priority)
+const PRIORITY_RANK = { high: 1, medium: 2, low: 3 };
+
+// Dropdown options as [value, label]
+const PRIORITY_OPTIONS = [
+  ["low", "Low"],
+  ["medium", "Medium"],
+  ["high", "High"],
+];
+
+const STATUS_FILTER_OPTIONS = [
+  ["all", "All Statuses"],
+  ["pending", "Pending"],
+  ["completed", "Completed"],
+];
+
+const PRIORITY_FILTER_OPTIONS = [
+  ["all", "All Priorities"],
+  ["high", "High Priority"],
+  ["medium", "Medium Priority"],
+  ["low", "Low Priority"],
+];
+
+const SORT_OPTIONS = [
+  ["earliest", "Earliest Due Date"],
+  ["latest", "Latest Due Date"],
+  ["newest", "Recently Added"],
+  ["priority", "Highest Priority"],
+];
+
+/* ============================================================
+   HELPER FUNCTIONS
+============================================================ */
+
+// Today's date as YYYY-MM-DD in local time
 function today() {
   const d = new Date();
   const month = String(d.getMonth() + 1).padStart(2, "0");
@@ -12,8 +52,10 @@ function today() {
   return `${d.getFullYear()}-${month}-${day}`;
 }
 
+// Turns "2026-12-04" into "4 Dec 2026"
 function formatDate(date) {
   if (!date) return "No due date";
+
   return new Date(date + "T00:00:00").toLocaleDateString("en-IE", {
     day: "numeric",
     month: "short",
@@ -21,54 +63,296 @@ function formatDate(date) {
   });
 }
 
-function isOverdue(a) {
-  return a.status !== "completed" && a.due_date && a.due_date < today();
+// An assignment is overdue if it is not completed and its due date has passed
+function isOverdue(assignment) {
+  return (
+    assignment.status !== "completed" &&
+    assignment.due_date &&
+    assignment.due_date < today()
+  );
 }
 
-// Assignments without a due date always go to the bottom
+// Keeps assignments that match the search text, status and priority filters
+function filterAssignments(assignments, filters) {
+  const term = filters.search.toLowerCase().trim();
+
+  return assignments.filter((a) => {
+    const text = `${a.title || ""} ${a.description || ""}`.toLowerCase();
+
+    return (
+      text.includes(term) &&
+      (filters.status === "all" || a.status === filters.status) &&
+      (filters.priority === "all" || a.priority === filters.priority)
+    );
+  });
+}
+
+// Compares due dates (direction 1 = earliest first, -1 = latest first).
+// Assignments without a due date always go to the bottom.
 function compareDueDates(a, b, direction) {
   if (!a.due_date) return 1;
   if (!b.due_date) return -1;
   return direction * a.due_date.localeCompare(b.due_date);
 }
 
-function sortAssignments(list, order) {
-  return [...list].sort((a, b) => {
+// Returns a sorted copy of the list
+function sortAssignments(assignments, order) {
+  return [...assignments].sort((a, b) => {
     if (order === "earliest") return compareDueDates(a, b, 1);
     if (order === "latest") return compareDueDates(a, b, -1);
-    if (order === "newest") return new Date(b.created_at || 0) - new Date(a.created_at || 0);
-    if (order === "priority") {
-      return (priorityRank[a.priority] || 4) - (priorityRank[b.priority] || 4);
+
+    if (order === "newest") {
+      return new Date(b.created_at || 0) - new Date(a.created_at || 0);
     }
+
+    if (order === "priority") {
+      return (PRIORITY_RANK[a.priority] || 4) - (PRIORITY_RANK[b.priority] || 4);
+    }
+
     return 0;
   });
 }
 
-function App() {
-  const [session, setSession] = useState(null);
-  const [status, setStatus] = useState("");
+/* ============================================================
+   SMALL COMPONENTS
+============================================================ */
 
-  // Auth form
-  const [fullName, setFullName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+// Renders a list of [value, label] pairs as <option> tags
+function Options({ options }) {
+  return options.map(([value, label]) => (
+    <option key={value} value={value}>
+      {label}
+    </option>
+  ));
+}
+
+// One number card on the dashboard
+function StatCard({ label, value }) {
+  return (
+    <div className="stat-card">
+      <p>{label}</p>
+      <h2>{value}</h2>
+    </div>
+  );
+}
+
+// Login / registration page
+function AuthPage({
+  auth,
+  isSigningUp,
+  isSubmitting,
+  status,
+  onChange,
+  onSubmit,
+  onSwitchMode,
+}) {
+  return (
+    <main className="auth-page">
+      <h1>Student Task Manager</h1>
+      <h2>{isSigningUp ? "Create an account" : "Log in"}</h2>
+
+      <form onSubmit={onSubmit}>
+        {isSigningUp && (
+          <input
+            name="fullName"
+            placeholder="Full name"
+            value={auth.fullName}
+            onChange={onChange}
+            required
+          />
+        )}
+
+        <input
+          name="email"
+          type="email"
+          placeholder="Email address"
+          value={auth.email}
+          onChange={onChange}
+          required
+        />
+
+        <input
+          name="password"
+          type="password"
+          placeholder="Password"
+          value={auth.password}
+          onChange={onChange}
+          required
+          minLength={6}
+        />
+
+        <button type="submit" disabled={isSubmitting}>
+          {isSubmitting ? "Please wait..." : isSigningUp ? "Create account" : "Log in"}
+        </button>
+      </form>
+
+      {status && <p className="status">{status}</p>}
+
+      <p>
+        {isSigningUp ? "Already have an account?" : "Don't have an account?"}
+        <button type="button" onClick={onSwitchMode}>
+          {isSigningUp ? "Log in" : "Sign up"}
+        </button>
+      </p>
+    </main>
+  );
+}
+
+// Add / edit assignment form
+function AssignmentForm({ form, isEditing, isSubmitting, onChange, onSubmit, onCancel }) {
+  return (
+    <form className="assignment-form" onSubmit={onSubmit}>
+      <h3>{isEditing ? "Edit Assignment" : "Add New Assignment"}</h3>
+
+      <label htmlFor="title">Assignment Title</label>
+      <input
+        id="title"
+        name="title"
+        placeholder="Enter assignment title"
+        value={form.title}
+        onChange={onChange}
+        required
+      />
+
+      <label htmlFor="description">Description</label>
+      <textarea
+        id="description"
+        name="description"
+        placeholder="Enter assignment description"
+        rows="4"
+        value={form.description}
+        onChange={onChange}
+      />
+
+      <label htmlFor="dueDate">Due Date</label>
+      <input
+        id="dueDate"
+        name="dueDate"
+        type="date"
+        value={form.dueDate}
+        onChange={onChange}
+      />
+
+      <label htmlFor="priority">Priority</label>
+      <select id="priority" name="priority" value={form.priority} onChange={onChange}>
+        <Options options={PRIORITY_OPTIONS} />
+      </select>
+
+      <div className="assignment-actions">
+        <button type="submit" disabled={isSubmitting}>
+          {isSubmitting ? "Saving..." : isEditing ? "Update Assignment" : "Save Assignment"}
+        </button>
+        <button type="button" onClick={onCancel} disabled={isSubmitting}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+// Search box, status / priority filters and sort dropdown
+function AssignmentFilters({ filters, onChange }) {
+  return (
+    <div className="assignment-filters">
+      <input
+        name="search"
+        type="search"
+        placeholder="Search assignments..."
+        value={filters.search}
+        onChange={onChange}
+      />
+
+      <select name="status" value={filters.status} onChange={onChange}>
+        <Options options={STATUS_FILTER_OPTIONS} />
+      </select>
+
+      <select name="priority" value={filters.priority} onChange={onChange}>
+        <Options options={PRIORITY_FILTER_OPTIONS} />
+      </select>
+
+      <select name="sort" value={filters.sort} onChange={onChange}>
+        <Options options={SORT_OPTIONS} />
+      </select>
+    </div>
+  );
+}
+
+// One assignment in the list
+function AssignmentCard({ assignment, busy, isSubmitting, onToggle, onEdit, onDelete }) {
+  // True while this card is being updated or deleted
+  const isBusy = busy?.id === assignment.id;
+
+  return (
+    <article className="assignment-card">
+      <h3>{assignment.title}</h3>
+      <p>{assignment.description || "No description provided."}</p>
+      <p>Due: {formatDate(assignment.due_date)}</p>
+
+      <div className="assignment-meta">
+        <span>Priority: {assignment.priority}</span>
+        <span>Status: {assignment.status}</span>
+      </div>
+
+      {isOverdue(assignment) && <p className="overdue">Overdue</p>}
+
+      <div className="assignment-actions">
+        <button onClick={() => onToggle(assignment)} disabled={isBusy}>
+          {isBusy && busy.action === "update"
+            ? "Updating..."
+            : assignment.status === "completed"
+              ? "Mark as Pending"
+              : "Mark as Completed"}
+        </button>
+
+        <button
+          className="edit-button"
+          onClick={() => onEdit(assignment)}
+          disabled={isBusy || isSubmitting}
+        >
+          Edit
+        </button>
+
+        <button
+          className="delete-button"
+          onClick={() => onDelete(assignment)}
+          disabled={isBusy}
+        >
+          {isBusy && busy.action === "delete" ? "Deleting..." : "Delete"}
+        </button>
+      </div>
+    </article>
+  );
+}
+
+/* ============================================================
+   MAIN APP
+============================================================ */
+
+function App() {
+  /* ---------- State ---------- */
+
+  const [session, setSession] = useState(null);
+  const [status, setStatus] = useState(""); // message shown to the user
+
+  // Login / registration
+  const [auth, setAuth] = useState(EMPTY_AUTH);
   const [isSigningUp, setIsSigningUp] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false); // shared by auth and save
 
   // Assignments
   const [assignments, setAssignments] = useState([]);
   const [loading, setLoading] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
-  const [busy, setBusy] = useState(null); // { id, action }
-  const [form, setForm] = useState(emptyForm);
+  const [busy, setBusy] = useState(null); // { id, action } while updating or deleting
+  const [form, setForm] = useState(EMPTY_FORM);
 
-  // Filters
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [priorityFilter, setPriorityFilter] = useState("all");
-  const [sortOrder, setSortOrder] = useState("earliest");
+  // Search, filters and sorting
+  const [filters, setFilters] = useState(DEFAULT_FILTERS);
 
+  /* ---------- Session ---------- */
+
+  // Load the current session and listen for login / logout
   useEffect(() => {
     supabase.auth.getSession().then(({ data, error }) => {
       if (error) setStatus(error.message);
@@ -82,6 +366,7 @@ function App() {
     return () => data.subscription.unsubscribe();
   }, []);
 
+  // Load assignments when the user logs in, clear them when they log out
   useEffect(() => {
     if (!session) {
       setAssignments([]);
@@ -105,17 +390,29 @@ function App() {
     loadAssignments();
   }, [session]);
 
+  /* ---------- Auth actions ---------- */
+
+  function updateAuthField(event) {
+    setAuth({ ...auth, [event.target.name]: event.target.value });
+  }
+
+  function switchAuthMode() {
+    setIsSigningUp(!isSigningUp);
+    setStatus("");
+  }
+
+  // Log in or sign up, depending on the current mode
   async function handleAuth(event) {
     event.preventDefault();
     setIsSubmitting(true);
     setStatus("");
 
-    const credentials = { email: email.trim(), password };
+    const credentials = { email: auth.email.trim(), password: auth.password };
 
     const { data, error } = isSigningUp
       ? await supabase.auth.signUp({
           ...credentials,
-          options: { data: { full_name: fullName.trim() } },
+          options: { data: { full_name: auth.fullName.trim() } },
         })
       : await supabase.auth.signInWithPassword(credentials);
 
@@ -135,12 +432,15 @@ function App() {
     setStatus(error ? error.message : "You have been logged out.");
   }
 
-  function updateField(event) {
+  /* ---------- Form actions ---------- */
+
+  function updateFormField(event) {
     setForm({ ...form, [event.target.name]: event.target.value });
   }
 
+  // Clear and hide the form
   function closeForm() {
-    setForm(emptyForm);
+    setForm(EMPTY_FORM);
     setEditingId(null);
     setShowForm(false);
   }
@@ -150,6 +450,7 @@ function App() {
     setShowForm(true);
   }
 
+  // Fill the form with an existing assignment
   function startEditing(assignment) {
     setForm({
       title: assignment.title || "",
@@ -163,6 +464,9 @@ function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  /* ---------- Assignment actions ---------- */
+
+  // Add a new assignment or update the one being edited
   async function handleSave(event) {
     event.preventDefault();
     if (!session) return;
@@ -215,6 +519,7 @@ function App() {
     setBusy(null);
   }
 
+  // Switch an assignment between pending and completed
   async function handleToggle(assignment) {
     const newStatus = assignment.status === "completed" ? "pending" : "completed";
 
@@ -242,250 +547,105 @@ function App() {
     setBusy(null);
   }
 
+  /* ---------- Filters ---------- */
+
+  function updateFilter(event) {
+    setFilters({ ...filters, [event.target.name]: event.target.value });
+  }
+
+  /* ---------- Derived data ---------- */
+
   const total = assignments.length;
   const completed = assignments.filter((a) => a.status === "completed").length;
   const pending = total - completed;
 
   const visibleAssignments = sortAssignments(
-    assignments.filter((a) => {
-      const term = search.toLowerCase().trim();
-      const text = `${a.title || ""} ${a.description || ""}`.toLowerCase();
-
-      return (
-        text.includes(term) &&
-        (statusFilter === "all" || a.status === statusFilter) &&
-        (priorityFilter === "all" || a.priority === priorityFilter)
-      );
-    }),
-    sortOrder
+    filterAssignments(assignments, filters),
+    filters.sort
   );
 
-  if (session) {
-    const displayName = session.user.user_metadata?.full_name?.trim() || session.user.email;
+  /* ---------- Logged-out view ---------- */
 
+  if (!session) {
     return (
-      <main className="dashboard">
-        <header className="dashboard-header">
-          <div>
-            <h1>Student Task Manager</h1>
-            <p>Welcome back, {displayName}!</p>
-          </div>
-          <button onClick={handleLogout}>Log out</button>
-        </header>
-
-        <section className="stats-grid">
-          <div className="stat-card">
-            <p>Total Assignments</p>
-            <h2>{total}</h2>
-          </div>
-          <div className="stat-card">
-            <p>Pending</p>
-            <h2>{pending}</h2>
-          </div>
-          <div className="stat-card">
-            <p>Completed</p>
-            <h2>{completed}</h2>
-          </div>
-        </section>
-
-        <section className="assignments-panel">
-          <div className="assignments-header">
-            <h2>My Assignments</h2>
-            {!showForm && <button onClick={openForm}>+ Add Assignment</button>}
-          </div>
-
-          {showForm && (
-            <form className="assignment-form" onSubmit={handleSave}>
-              <h3>{editingId ? "Edit Assignment" : "Add New Assignment"}</h3>
-
-              <label htmlFor="title">Assignment Title</label>
-              <input
-                id="title"
-                name="title"
-                placeholder="Enter assignment title"
-                value={form.title}
-                onChange={updateField}
-                required
-              />
-
-              <label htmlFor="description">Description</label>
-              <textarea
-                id="description"
-                name="description"
-                placeholder="Enter assignment description"
-                rows="4"
-                value={form.description}
-                onChange={updateField}
-              />
-
-              <label htmlFor="dueDate">Due Date</label>
-              <input
-                id="dueDate"
-                name="dueDate"
-                type="date"
-                value={form.dueDate}
-                onChange={updateField}
-              />
-
-              <label htmlFor="priority">Priority</label>
-              <select id="priority" name="priority" value={form.priority} onChange={updateField}>
-                <option value="low">Low</option>
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
-              </select>
-
-              <div className="assignment-actions">
-                <button type="submit" disabled={isSubmitting}>
-                  {isSubmitting ? "Saving..." : editingId ? "Update Assignment" : "Save Assignment"}
-                </button>
-                <button type="button" onClick={closeForm} disabled={isSubmitting}>
-                  Cancel
-                </button>
-              </div>
-            </form>
-          )}
-
-          {status && <p className="status">{status}</p>}
-
-          <div className="assignment-filters">
-            <input
-              type="search"
-              placeholder="Search assignments..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-              <option value="all">All Statuses</option>
-              <option value="pending">Pending</option>
-              <option value="completed">Completed</option>
-            </select>
-
-            <select value={priorityFilter} onChange={(e) => setPriorityFilter(e.target.value)}>
-              <option value="all">All Priorities</option>
-              <option value="high">High Priority</option>
-              <option value="medium">Medium Priority</option>
-              <option value="low">Low Priority</option>
-            </select>
-
-            <select value={sortOrder} onChange={(e) => setSortOrder(e.target.value)}>
-              <option value="earliest">Earliest Due Date</option>
-              <option value="latest">Latest Due Date</option>
-              <option value="newest">Recently Added</option>
-              <option value="priority">Highest Priority</option>
-            </select>
-          </div>
-
-          {loading ? (
-            <p>Loading assignments...</p>
-          ) : total === 0 ? (
-            <p>You haven't added any assignments yet.</p>
-          ) : visibleAssignments.length === 0 ? (
-            <p>No assignments match your search or filters.</p>
-          ) : (
-            <div className="assignment-list">
-              {visibleAssignments.map((a) => {
-                const isBusy = busy?.id === a.id;
-
-                return (
-                  <article className="assignment-card" key={a.id}>
-                    <h3>{a.title}</h3>
-                    <p>{a.description || "No description provided."}</p>
-                    <p>Due: {formatDate(a.due_date)}</p>
-
-                    <div className="assignment-meta">
-                      <span>Priority: {a.priority}</span>
-                      <span>Status: {a.status}</span>
-                    </div>
-
-                    {isOverdue(a) && <p className="overdue">Overdue</p>}
-
-                    <div className="assignment-actions">
-                      <button onClick={() => handleToggle(a)} disabled={isBusy}>
-                        {isBusy && busy.action === "update"
-                          ? "Updating..."
-                          : a.status === "completed"
-                            ? "Mark as Pending"
-                            : "Mark as Completed"}
-                      </button>
-
-                      <button
-                        className="edit-button"
-                        onClick={() => startEditing(a)}
-                        disabled={isBusy || isSubmitting}
-                      >
-                        Edit
-                      </button>
-
-                      <button
-                        className="delete-button"
-                        onClick={() => handleDelete(a)}
-                        disabled={isBusy}
-                      >
-                        {isBusy && busy.action === "delete" ? "Deleting..." : "Delete"}
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      </main>
+      <AuthPage
+        auth={auth}
+        isSigningUp={isSigningUp}
+        isSubmitting={isSubmitting}
+        status={status}
+        onChange={updateAuthField}
+        onSubmit={handleAuth}
+        onSwitchMode={switchAuthMode}
+      />
     );
   }
 
-  return (
-    <main className="auth-page">
-      <h1>Student Task Manager</h1>
-      <h2>{isSigningUp ? "Create an account" : "Log in"}</h2>
+  /* ---------- Dashboard view ---------- */
 
-      <form onSubmit={handleAuth}>
-        {isSigningUp && (
-          <input
-            placeholder="Full name"
-            value={fullName}
-            onChange={(e) => setFullName(e.target.value)}
-            required
+  const displayName = session.user.user_metadata?.full_name?.trim() || session.user.email;
+
+  return (
+    <main className="dashboard">
+      {/* Header */}
+      <header className="dashboard-header">
+        <div>
+          <h1>Student Task Manager</h1>
+          <p>Welcome back, {displayName}!</p>
+        </div>
+        <button onClick={handleLogout}>Log out</button>
+      </header>
+
+      {/* Statistics */}
+      <section className="stats-grid">
+        <StatCard label="Total Assignments" value={total} />
+        <StatCard label="Pending" value={pending} />
+        <StatCard label="Completed" value={completed} />
+      </section>
+
+      {/* Assignments */}
+      <section className="assignments-panel">
+        <div className="assignments-header">
+          <h2>My Assignments</h2>
+          {!showForm && <button onClick={openForm}>+ Add Assignment</button>}
+        </div>
+
+        {showForm && (
+          <AssignmentForm
+            form={form}
+            isEditing={Boolean(editingId)}
+            isSubmitting={isSubmitting}
+            onChange={updateFormField}
+            onSubmit={handleSave}
+            onCancel={closeForm}
           />
         )}
 
-        <input
-          type="email"
-          placeholder="Email address"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          required
-        />
+        {status && <p className="status">{status}</p>}
 
-        <input
-          type="password"
-          placeholder="Password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          required
-          minLength={6}
-        />
+        <AssignmentFilters filters={filters} onChange={updateFilter} />
 
-        <button type="submit" disabled={isSubmitting}>
-          {isSubmitting ? "Please wait..." : isSigningUp ? "Create account" : "Log in"}
-        </button>
-      </form>
-
-      {status && <p className="status">{status}</p>}
-
-      <p>
-        {isSigningUp ? "Already have an account?" : "Don't have an account?"}
-        <button
-          type="button"
-          onClick={() => {
-            setIsSigningUp(!isSigningUp);
-            setStatus("");
-          }}
-        >
-          {isSigningUp ? "Log in" : "Sign up"}
-        </button>
-      </p>
+        {loading ? (
+          <p>Loading assignments...</p>
+        ) : total === 0 ? (
+          <p>You haven't added any assignments yet.</p>
+        ) : visibleAssignments.length === 0 ? (
+          <p>No assignments match your search or filters.</p>
+        ) : (
+          <div className="assignment-list">
+            {visibleAssignments.map((assignment) => (
+              <AssignmentCard
+                key={assignment.id}
+                assignment={assignment}
+                busy={busy}
+                isSubmitting={isSubmitting}
+                onToggle={handleToggle}
+                onEdit={startEditing}
+                onDelete={handleDelete}
+              />
+            ))}
+          </div>
+        )}
+      </section>
     </main>
   );
 }
